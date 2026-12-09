@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LabPulse — Sensor Telemetry &amp; Alert Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 22px; }
+    .sub { color: #94a3b8; font-size: 13px; margin-top: 4px; }
+    .btns { display: flex; gap: 10px; }
+    button, a.btn { border: none; padding: 9px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 13px; }
+    .btn-warn { background: #dc2626; color: #fff; }
+    .btn-dl { background: #2563eb; color: #fff; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
+    .label { color: #94a3b8; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+    .val { font-size: 28px; font-weight: 700; margin-top: 6px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; margin-top: 8px; }
+    .NOMINAL { background: #166534; color: #dcfce7; }
+    .WARNING { background: #92400e; color: #fef3c7; }
+    .CRITICAL { background: #991b1b; color: #fee2e2; }
+    .panel { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 18px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; font-weight: 600; }
+    .ack-btn { background: #0f766e; color: #fff; padding: 4px 9px; font-size: 12px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>LabPulse — Multi-Channel Sensor Data Acquisition &amp; Monitor</h1>
+        <div class="sub">Real-Time Telemetry Ingestion (FastAPI) | SQLite Time-Series Storage | Threshold Alerting</div>
+      </div>
+      <div class="btns">
+        <button class="btn-warn" onclick="triggerSpike()">Simulate Sensor Spike</button>
+        <a class="btn btn-dl" href="/api/export.csv">Download CSV Report</a>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card"><div class="label">Rack Temperature</div><div class="val" id="temp">-- °C</div></div>
+      <div class="card"><div class="label">Vibration Level</div><div class="val" id="vib">-- µm/s</div></div>
+      <div class="card"><div class="label">Chamber Pressure</div><div class="val" id="pres">-- mbar</div></div>
+      <div class="card"><div class="label">System Status</div><div id="statusBadge" class="badge NOMINAL">NOMINAL</div></div>
+    </div>
+
+    <div class="panel">
+      <canvas id="telemetryChart" height="90"></canvas>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0;font-size:15px;">Recent Threshold Alerts</h3>
+      <table>
+        <thead><tr><th>Time</th><th>Channel</th><th>Measured</th><th>Severity</th><th>Action</th></tr></thead>
+        <tbody id="alertRows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const ctx = document.getElementById('telemetryChart').getContext('2d');
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          { label: 'Temp (°C)', data: [], borderColor: '#38bdf8', tension: 0.25 },
+          { label: 'Vibration (µm/s)', data: [], borderColor: '#f59e0b', tension: 0.25 },
+          { label: 'Pressure (mbar)', data: [], borderColor: '#a78bfa', tension: 0.25 }
+        ]
+      },
+      options: { animation: false, scales: { x: { ticks: { color: '#94a3b8' } }, y: { ticks: { color: '#94a3b8' } } }, plugins: { legend: { labels: { color: '#f8fafc' } } } }
+    });
+
+    async function refresh() {
+      const r1 = await fetch('/api/latest?limit=25');
+      const d1 = await r1.json();
+      if (d1.latest) {
+        document.getElementById('temp').innerText = d1.latest.temperature_c + ' °C';
+        document.getElementById('vib').innerText = d1.latest.vibration_ums + ' µm/s';
+        document.getElementById('pres').innerText = d1.latest.pressure_mbar + ' mbar';
+        const sb = document.getElementById('statusBadge');
+        sb.innerText = d1.latest.status;
+        sb.className = 'badge ' + d1.latest.status;
+      }
+      chart.data.labels = d1.readings.map(x => x.recorded_at.split(' ')[1]);
+      chart.data.datasets[0].data = d1.readings.map(x => x.temperature_c);
+      chart.data.datasets[1].data = d1.readings.map(x => x.vibration_ums);
+      chart.data.datasets[2].data = d1.readings.map(x => x.pressure_mbar);
+      chart.update();
+
+      const r2 = await fetch('/api/alerts?limit=10');
+      const d2 = await r2.json();
+      document.getElementById('alertRows').innerHTML = d2.alerts.map(a => `
+        <tr>
+          <td>${a.created_at}</td>
+          <td>${a.channel}</td>
+          <td>${a.measured_value}</td>
+          <td><span class="badge ${a.severity}">${a.severity}</span></td>
+          <td>${a.acknowledged ? 'Acknowledged' : `<button class="ack-btn" onclick="ackAlert(${a.id})">Acknowledge</button>`}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function triggerSpike() {
+      await fetch('/api/simulate-spike', { method: 'POST' });
+      refresh();
+    }
+
+    async function ackAlert(id) {
+      await fetch('/api/alerts/' + id + '/ack', { method: 'POST' });
+      refresh();
+    }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>
